@@ -1,0 +1,182 @@
+name: build
+on: [push, workflow_dispatch]
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: write mod files
+        run: |
+          mkdir -p src/main/java/dev/secondsneak/mixin src/main/resources/assets/secondsneak/lang
+
+          cat > settings.gradle <<'EOF'
+          pluginManagement {
+            repositories {
+              maven {
+                name = 'Fabric'
+                url = 'https://maven.fabricmc.net/'
+              }
+              mavenCentral()
+              gradlePluginPortal()
+            }
+          }
+          rootProject.name = 'secondsneak'
+          EOF
+
+          cat > gradle.properties <<'EOF'
+          org.gradle.jvmargs=-Xmx1G
+          org.gradle.parallel=true
+          org.gradle.configuration-cache=true
+          minecraft_version=1.21.11
+          loader_version=0.20.1
+          loom_version=1.19-SNAPSHOT
+          version=1.0.0
+          group=dev.secondsneak
+          fabric_api_version=0.141.7+1.21.11
+          EOF
+
+          cat > build.gradle <<'EOF'
+          plugins {
+            id 'net.fabricmc.fabric-loom-remap' version "${loom_version}"
+            id 'maven-publish'
+          }
+
+          repositories {
+          }
+
+          dependencies {
+            minecraft "com.mojang:minecraft:${project.minecraft_version}"
+            mappings loom.officialMojangMappings()
+            modImplementation "net.fabricmc:fabric-loader:${project.loader_version}"
+            modImplementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_api_version}"
+          }
+
+          processResources {
+            def version = project.version
+            inputs.property "version", version
+            filesMatching("fabric.mod.json") {
+              expand "version": version
+            }
+          }
+
+          tasks.withType(JavaCompile).configureEach {
+            it.options.release = 21
+          }
+
+          java {
+            sourceCompatibility = JavaVersion.VERSION_21
+            targetCompatibility = JavaVersion.VERSION_21
+          }
+          EOF
+
+          cat > src/main/resources/fabric.mod.json <<'EOF'
+          {
+            "schemaVersion": 1,
+            "id": "secondsneak",
+            "version": "${version}",
+            "name": "Second Sneak Key",
+            "description": "Client-side. Adds a second, separate keybind for sneaking. Changes nothing else.",
+            "authors": ["You"],
+            "license": "CC0-1.0",
+            "environment": "client",
+            "entrypoints": {
+              "client": ["dev.secondsneak.SecondSneakClient"]
+            },
+            "mixins": ["secondsneak.mixins.json"],
+            "depends": {
+              "fabricloader": ">=0.20.1",
+              "minecraft": "~1.21.11",
+              "java": ">=21",
+              "fabric-api": "*"
+            }
+          }
+          EOF
+
+          cat > src/main/resources/secondsneak.mixins.json <<'EOF'
+          {
+            "required": true,
+            "package": "dev.secondsneak.mixin",
+            "compatibilityLevel": "JAVA_21",
+            "client": ["KeyMappingMixin"],
+            "injectors": { "defaultRequire": 1 }
+          }
+          EOF
+
+          cat > src/main/resources/assets/secondsneak/lang/en_us.json <<'EOF'
+          {
+            "key.secondsneak.sneak": "Sneak (second key)"
+          }
+          EOF
+
+          cat > src/main/java/dev/secondsneak/SecondSneakClient.java <<'EOF'
+          package dev.secondsneak;
+
+          import com.mojang.blaze3d.platform.InputConstants;
+          import net.fabricmc.api.ClientModInitializer;
+          import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
+          import net.minecraft.client.KeyMapping;
+          import org.lwjgl.glfw.GLFW;
+
+          public class SecondSneakClient implements ClientModInitializer {
+            public static KeyMapping extraKey;
+
+            @Override
+            public void onInitializeClient() {
+              extraKey = KeyBindingHelper.registerKeyBinding(new KeyMapping(
+                  "key.secondsneak.sneak",
+                  InputConstants.Type.KEYSYM,
+                  GLFW.GLFW_KEY_UNKNOWN,
+                  KeyMapping.Category.MOVEMENT));
+            }
+          }
+          EOF
+
+          cat > src/main/java/dev/secondsneak/mixin/KeyMappingMixin.java <<'EOF'
+          package dev.secondsneak.mixin;
+
+          import dev.secondsneak.SecondSneakClient;
+          import net.minecraft.client.KeyMapping;
+          import net.minecraft.client.Minecraft;
+          import org.spongepowered.asm.mixin.Mixin;
+          import org.spongepowered.asm.mixin.injection.At;
+          import org.spongepowered.asm.mixin.injection.Inject;
+          import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
+
+          @Mixin(KeyMapping.class)
+          public class KeyMappingMixin {
+
+            @Inject(method = "isDown", at = @At("RETURN"), cancellable = true)
+            private void secondsneak$extraSneak(CallbackInfoReturnable<Boolean> cir) {
+              if (cir.getReturnValueZ()) return;
+              KeyMapping extra = SecondSneakClient.extraKey;
+              if (extra == null) return;
+              KeyMapping self = (KeyMapping) (Object) this;
+              if (self == extra) return;
+              Minecraft mc = Minecraft.getInstance();
+              if (mc == null || mc.options == null) return;
+              if (self == mc.options.keyShift && extra.isDown()) {
+                cir.setReturnValue(true);
+              }
+            }
+          }
+          EOF
+
+      - name: setup jdk
+        uses: actions/setup-java@v5
+        with:
+          java-version: '25'
+          distribution: 'microsoft'
+
+      - name: setup gradle
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: '9.8.2'
+
+      - name: build
+        run: gradle build
+
+      - name: upload jar
+        uses: actions/upload-artifact@v7
+        with:
+          name: secondsneak
+          path: build/libs/*.jar
